@@ -293,6 +293,8 @@ class InvoiceController extends Controller
                 ]);
             }
 
+            $contact->syncCurrentBalance();
+
             return $invoice;
         });
 

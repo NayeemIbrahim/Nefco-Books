@@ -159,7 +159,7 @@ class BillController extends Controller
             $bill = Bill::create([
                 'bill_number'    => $billNumber,
                 'contact_id'     => $vendor->id,
-                'bill_date'      => $validated['bill_date'],
+                'issue_date'     => $validated['bill_date'],
                 'due_date'       => ! empty($validated['due_date']) ? $validated['due_date'] : $defaultDueDate,
                 'status'         => $status,
                 'subtotal'       => $validated['subtotal'],
@@ -211,6 +211,8 @@ class BillController extends Controller
 
                 $this->accountingService->postVendorPayment($payment);
             }
+
+            $vendor->syncCurrentBalance();
         });
 
         return back()->with('success', "Vendor Bill {$billNumber} recorded and posted to general ledger!");
@@ -252,21 +254,30 @@ class BillController extends Controller
         $defaultDueDate = date('Y-m-d', strtotime(($validated['bill_date'] ?? now()->toDateString()) . ' +2 days'));
 
         DB::transaction(function () use ($validated, $vendor, $bill, $defaultDueDate) {
-            $billData = [
-                'contact_id'     => $vendor->id,
-                'bill_date'      => $validated['bill_date'],
-                'due_date'       => ! empty($validated['due_date']) ? $validated['due_date'] : $defaultDueDate,
-                'status'         => $validated['status'],
-                'subtotal'       => $validated['subtotal'],
-                'tax_amount'     => 0,
-                'discount_amount'=> $validated['discount_amount'] ?? 0,
-                'total_amount'   => $validated['total_amount'],
-                'notes'          => $validated['notes'] ?? null,
-            ];
+            // Recompute actual allocated payments for this bill so status cannot be falsely marked PAID
+            $actualPaid = round((float) Payment::where('bill_id', $bill->id)->sum('amount'), 2);
+            $totalAmount = round((float) $validated['total_amount'], 2);
 
-            if ($validated['status'] === 'PAID') {
-                $billData['paid_amount'] = $validated['total_amount'];
+            if ($actualPaid >= $totalAmount && $totalAmount > 0) {
+                $derivedStatus = 'PAID';
+            } elseif ($actualPaid > 0) {
+                $derivedStatus = 'PARTIALLY_PAID';
+            } else {
+                $derivedStatus = $validated['status'] === 'PAID' ? 'UNPAID' : $validated['status'];
             }
+
+            $billData = [
+                'contact_id'      => $vendor->id,
+                'issue_date'      => $validated['bill_date'],
+                'due_date'        => ! empty($validated['due_date']) ? $validated['due_date'] : $defaultDueDate,
+                'status'          => $derivedStatus,
+                'subtotal'        => $validated['subtotal'],
+                'tax_amount'      => 0,
+                'discount_amount' => $validated['discount_amount'] ?? 0,
+                'total_amount'    => $totalAmount,
+                'paid_amount'     => min($actualPaid, $totalAmount),
+                'notes'           => $validated['notes'] ?? null,
+            ];
 
             $bill->update($billData);
 
@@ -285,6 +296,8 @@ class BillController extends Controller
                     'amount'      => $item['amount'],
                 ]);
             }
+
+            $vendor->syncCurrentBalance();
         });
 
         return back()->with('success', "Vendor Bill {$bill->bill_number} updated successfully!");
@@ -300,6 +313,8 @@ class BillController extends Controller
             'status'      => 'PAID',
             'paid_amount' => $bill->total_amount,
         ]);
+
+        $bill->contact?->syncCurrentBalance();
 
         return back()->with('success', "Bill {$bill->bill_number} marked as PAID.");
     }

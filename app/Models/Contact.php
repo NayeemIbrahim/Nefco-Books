@@ -116,34 +116,28 @@ class Contact extends Model
             // For vendor: To Pay is positive (payable due), To Receive is negative (advance/credit)
             $obContribution = ($obType === 'TO_PAY') ? $ob : -$ob;
 
-            $unpaidBills = (float)$this->bills()
+            $totalBilled = (float)$this->bills()
                 ->whereNotIn('status', ['VOID'])
-                ->selectRaw('COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0) as due')
-                ->value('due');
+                ->sum('total_amount');
 
-            $calculated = $obContribution + $unpaidBills;
+            $totalPaid = (float)$this->payments()
+                ->where('type', 'VENDOR_PAYMENT')
+                ->sum('amount');
+
+            $calculated = round($obContribution + $totalBilled - $totalPaid, 2);
         } else {
             // For customer / both: To Receive is positive (receivable due), To Pay is negative (customer deposit/credit)
             $obContribution = ($obType === 'TO_RECEIVE') ? $ob : -$ob;
 
-            $unpaidInvoices = (float)$this->invoices()
+            $totalInvoiced = (float)$this->invoices()
                 ->whereNotIn('status', ['DRAFT', 'VOID'])
-                ->selectRaw('COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0) as due')
-                ->value('due');
+                ->sum('total_amount');
 
-            // Subtract any unallocated customer advances/excess payments
-            $totalCustomerPayments = (float)$this->payments()
+            $totalReceived = (float)$this->payments()
                 ->where('type', 'CUSTOMER_PAYMENT')
                 ->sum('amount');
 
-            $totalAllocatedToInvoices = (float)\App\Models\PaymentAllocation::whereIn(
-                'payment_id',
-                $this->payments()->where('type', 'CUSTOMER_PAYMENT')->select('id')
-            )->sum('amount');
-
-            $unallocatedAdvance = max(0.0, round($totalCustomerPayments - $totalAllocatedToInvoices, 2));
-
-            $calculated = $obContribution + $unpaidInvoices - $unallocatedAdvance;
+            $calculated = round($obContribution + $totalInvoiced - $totalReceived, 2);
         }
 
         $this->updateQuietly(['current_balance' => $calculated]);

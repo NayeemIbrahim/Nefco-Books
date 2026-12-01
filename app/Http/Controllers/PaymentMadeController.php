@@ -107,14 +107,17 @@ class PaymentMadeController extends Controller
                 'notes'            => $validated['notes'] ?? null,
             ]);
 
-            // If a bill is linked, update its paid_amount and status
+            // If a bill is linked, recompute paid_amount & status from actual payments on that bill
             if (! empty($validated['bill_id'])) {
                 $bill = Bill::lockForUpdate()->find($validated['bill_id']);
                 if ($bill) {
-                    $newPaid = round((float)$bill->paid_amount + (float)$payment->amount, 2);
-                    $newStatus = $newPaid >= (float)$bill->total_amount ? 'PAID' : 'PARTIALLY_PAID';
+                    $actualPaid = round((float) Payment::where('bill_id', $bill->id)->sum('amount'), 2);
+                    $totalAmt = round((float) $bill->total_amount, 2);
+                    $newStatus = ($actualPaid >= $totalAmt && $totalAmt > 0)
+                        ? 'PAID'
+                        : ($actualPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
                     $bill->update([
-                        'paid_amount' => $newPaid,
+                        'paid_amount' => min($actualPaid, $totalAmt),
                         'status'      => $newStatus,
                     ]);
                 }
@@ -122,6 +125,9 @@ class PaymentMadeController extends Controller
 
             // Post double-entry to General Ledger
             $this->accountingService->postVendorPayment($payment);
+
+            // Sync vendor balance
+            $payment->contact?->syncCurrentBalance();
         });
 
         return back()->with('success', "Vendor Payment #{$payNumber} recorded and posted to ledger!");
@@ -135,17 +141,8 @@ class PaymentMadeController extends Controller
 
         DB::transaction(function () use ($payment) {
             // Roll back bill payment if linked
-            if ($payment->bill_id) {
-                $bill = Bill::lockForUpdate()->find($payment->bill_id);
-                if ($bill) {
-                    $newPaid = max(0, round((float)$bill->paid_amount - (float)$payment->amount, 2));
-                    $newStatus = $newPaid <= 0 ? 'RECEIVED' : ($newPaid >= (float)$bill->total_amount ? 'PAID' : 'PARTIALLY_PAID');
-                    $bill->update([
-                        'paid_amount' => $newPaid,
-                        'status'      => $newStatus,
-                    ]);
-                }
-            }
+            $billId = $payment->bill_id;
+            $contact = $payment->contact;
 
             // Delete journal entry & lines
             if ($entry = JournalEntry::where('source_document_type', 'PAYMENT')->where('source_document_id', $payment->id)->first()) {
@@ -165,6 +162,23 @@ class PaymentMadeController extends Controller
             }
 
             $payment->delete();
+
+            if ($billId) {
+                $bill = Bill::lockForUpdate()->find($billId);
+                if ($bill) {
+                    $actualPaid = round((float) Payment::where('bill_id', $bill->id)->sum('amount'), 2);
+                    $totalAmt = round((float) $bill->total_amount, 2);
+                    $newStatus = ($actualPaid >= $totalAmt && $totalAmt > 0)
+                        ? 'PAID'
+                        : ($actualPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+                    $bill->update([
+                        'paid_amount' => min($actualPaid, $totalAmt),
+                        'status'      => $newStatus,
+                    ]);
+                }
+            }
+
+            $contact?->syncCurrentBalance();
         });
 
         return back()->with('success', "Vendor Payment #{$payment->payment_number} removed and ledger updated.");

@@ -471,12 +471,13 @@ class ReportService
             ->orderBy('name')
             ->get()
             ->map(function ($c) {
-                $totalInvoiced = (float) $c->invoices()->sum('total_amount');
+                $totalInvoiced = (float) $c->invoices()->whereNotIn('status', ['DRAFT', 'VOID'])->sum('total_amount');
                 $totalReceived = (float) $c->payments()->where('type', 'CUSTOMER_PAYMENT')->sum('amount');
                 $openingBal    = (float) ($c->opening_balance ?? 0);
                 $opType        = $c->opening_balance_type ?: 'TO_RECEIVE';
+                $obContribution = ($opType === 'TO_PAY') ? -$openingBal : $openingBal;
 
-                $currentBal = (float) $c->current_balance;
+                $currentBal = round($obContribution + $totalInvoiced - $totalReceived, 2);
 
                 return [
                     'id'             => $c->id,
@@ -519,17 +520,26 @@ class ReportService
         // 2. Invoices
         $invoices = Invoice::with(['lineItems', 'contact', 'allocations.payment.account', 'payments.account'])
             ->where('contact_id', $contact->id)
+            ->whereNotIn('status', ['DRAFT', 'VOID'])
             ->when($startDate, fn($q) => $q->where('issue_date', '>=', $startDate))
             ->when($endDate,   fn($q) => $q->where('issue_date', '<=', $endDate))
             ->get();
 
         foreach ($invoices as $inv) {
+            $allocPaid = round((float) $inv->allocations->sum('amount'), 2);
+            $invTotal  = round((float) $inv->total_amount, 2);
+            $effectiveStatus = ($allocPaid >= $invTotal && $invTotal > 0)
+                ? 'PAID'
+                : ($allocPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+            $inv->paid_amount = min($allocPaid, $invTotal);
+            $inv->status = $effectiveStatus;
+
             $entries->push([
                 'date'        => Carbon::parse($inv->issue_date)->format('Y-m-d'),
                 'type'        => 'INVOICE',
                 'id'          => $inv->id,
                 'reference'   => $inv->invoice_number,
-                'description' => "Invoice #{$inv->invoice_number} (Status: {$inv->status})",
+                'description' => "Invoice #{$inv->invoice_number} (Status: {$effectiveStatus})",
                 'debit'       => (float) $inv->total_amount,
                 'credit'      => 0.00,
                 'invoice'     => $inv,
@@ -585,13 +595,17 @@ class ReportService
         $ledger = [];
         foreach ($sorted as $item) {
             $running += ($item['debit'] - $item['credit']);
-            $item['running_balance'] = $running;
+            $item['running_balance'] = round($running, 2);
             $ledger[] = $item;
         }
 
+        $closingBalance = round($running, 2);
+        $trueCurrentBalance = $contact->syncCurrentBalance();
+
         return [
             'contact'         => $contact,
-            'current_balance' => (float)$contact->current_balance,
+            'current_balance' => $trueCurrentBalance,
+            'closing_balance' => $closingBalance,
             'entries'         => $ledger,
             'allCustomers'    => Contact::whereIn('type', ['CUSTOMER', 'BOTH'])->orderBy('name')->get(['id', 'name']),
         ];
@@ -787,11 +801,12 @@ class ReportService
             ->orderBy('name')
             ->get()
             ->map(function ($c) {
-                $totalBilled = (float) $c->bills()->sum('total_amount');
+                $totalBilled = (float) $c->bills()->whereNotIn('status', ['VOID'])->sum('total_amount');
                 $totalPaid   = (float) $c->payments()->where('type', 'VENDOR_PAYMENT')->sum('amount');
                 $openingBal  = (float) ($c->opening_balance ?? 0);
                 $opType      = $c->opening_balance_type ?: 'TO_PAY';
-                $currentBal  = (float) $c->current_balance;
+                $obContribution = ($opType === 'TO_RECEIVE') ? -$openingBal : $openingBal;
+                $currentBal  = round($obContribution + $totalBilled - $totalPaid, 2);
 
                 return [
                     'id'              => $c->id,
@@ -834,17 +849,26 @@ class ReportService
         // 2. Bills
         $bills = Bill::with(['lineItems', 'contact', 'payments.account'])
             ->where('contact_id', $contact->id)
+            ->whereNotIn('status', ['VOID'])
             ->when($startDate, fn($q) => $q->where('issue_date', '>=', $startDate))
             ->when($endDate,   fn($q) => $q->where('issue_date', '<=', $endDate))
             ->get();
 
         foreach ($bills as $bill) {
+            $actualPaid = round((float) $bill->payments->sum('amount'), 2);
+            $billTotal  = round((float) $bill->total_amount, 2);
+            $effectiveStatus = ($actualPaid >= $billTotal && $billTotal > 0)
+                ? 'PAID'
+                : ($actualPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID');
+            $bill->paid_amount = min($actualPaid, $billTotal);
+            $bill->status = $effectiveStatus;
+
             $entries->push([
                 'date'        => Carbon::parse($bill->issue_date)->format('Y-m-d'),
                 'type'        => 'BILL',
                 'id'          => $bill->id,
                 'reference'   => $bill->bill_number,
-                'description' => "Bill #{$bill->bill_number} (Status: {$bill->status})",
+                'description' => "Bill #{$bill->bill_number} (Status: {$effectiveStatus})",
                 'debit'       => 0.00,
                 'credit'      => (float) $bill->total_amount,
                 'bill'        => $bill,
@@ -859,13 +883,15 @@ class ReportService
             ->get();
 
         foreach ($payments as $pay) {
+            $refPart = $pay->reference_number ? " (Ref: {$pay->reference_number})" : "";
             $entries->push([
-                'date'        => Carbon::parse($pay->payment_date)->format('Y-m-d'),
-                'type'        => 'PAYMENT',
-                'reference'   => $pay->payment_number,
-                'description' => "Payment #{$pay->payment_number} via " . ($pay->payment_method ?: 'Cash'),
-                'debit'       => (float) $pay->amount,
-                'credit'      => 0.00,
+                'date'             => Carbon::parse($pay->payment_date)->format('Y-m-d'),
+                'type'             => 'PAYMENT',
+                'reference'        => $pay->payment_number,
+                'reference_number' => $pay->reference_number,
+                'description'      => "Payment #{$pay->payment_number}{$refPart} via " . ($pay->payment_method ?: 'Cash'),
+                'debit'            => (float) $pay->amount,
+                'credit'           => 0.00,
             ]);
         }
 
@@ -874,13 +900,17 @@ class ReportService
         $ledger = [];
         foreach ($sorted as $item) {
             $running += ($item['credit'] - $item['debit']);
-            $item['running_balance'] = $running;
+            $item['running_balance'] = round($running, 2);
             $ledger[] = $item;
         }
 
+        $closingBalance = round($running, 2);
+        $trueCurrentBalance = $contact->syncCurrentBalance();
+
         return [
             'contact'         => $contact,
-            'current_balance' => (float)$contact->current_balance,
+            'current_balance' => $trueCurrentBalance,
+            'closing_balance' => $closingBalance,
             'entries'         => $ledger,
             'allVendors'      => Contact::where('type', 'VENDOR')->orderBy('name')->get(['id', 'name']),
         ];

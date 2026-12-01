@@ -15,6 +15,7 @@ import {
 export default function CustomerStatement({
   contact,
   current_balance = 0,
+  closing_balance = 0,
   entries = [],
   allCustomers = [],
   deposit_accounts = [],
@@ -22,6 +23,17 @@ export default function CustomerStatement({
 }) {
   const { company } = usePage().props;
   const todayStr = new Date().toISOString().split("T")[0];
+
+  const totalDebits = entries.reduce((sum, e) => sum + (parseFloat(e.debit) || 0), 0);
+  const totalCredits = entries.reduce((sum, e) => sum + (parseFloat(e.credit) || 0), 0);
+  const finalRunningBalance =
+    entries.length > 0
+      ? Number(entries[entries.length - 1].running_balance ?? totalDebits - totalCredits)
+      : Number(closing_balance ?? 0);
+  const displayCurrentBalance =
+    current_balance !== undefined && current_balance !== null
+      ? Number(current_balance)
+      : finalRunningBalance;
 
   const [selectedContact, setSelectedContact] = useState(filters.contact_id || (contact ? contact.id : ""));
   const [selectedInvoice, setSelectedInvoice] = useState(null);
@@ -122,7 +134,7 @@ export default function CustomerStatement({
             </div>
             <div className="text-right">
               <span className="text-xs text-slate-500 block">Current Balance</span>
-              <span className="text-lg font-bold font-mono text-blue-700">{formatBDT(current_balance)}</span>
+              <span className="text-lg font-bold font-mono text-blue-700">{formatBDT(displayCurrentBalance)}</span>
             </div>
           </div>
         )}
@@ -235,13 +247,13 @@ export default function CustomerStatement({
                 <tr>
                   <td colSpan="4" className="py-2.5 px-3 uppercase text-right">Closing Balance</td>
                   <td className="py-2.5 px-3 text-right font-mono text-blue-700">
-                    {formatBDT(entries.reduce((sum, e) => sum + e.debit, 0))}
+                    {formatBDT(totalDebits)}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
-                    {formatBDT(entries.reduce((sum, e) => sum + e.credit, 0))}
+                    {formatBDT(totalCredits)}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono text-slate-900 text-sm">
-                    {formatBDT(current_balance)}
+                    {formatBDT(finalRunningBalance)}
                   </td>
                 </tr>
               </tfoot>
