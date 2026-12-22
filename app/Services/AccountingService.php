@@ -38,8 +38,18 @@ class AccountingService
 
         // 2. Execute atomically in a database transaction
         return DB::transaction(function () use ($params) {
+            $entryNumber = $params['entry_number'];
+            if (JournalEntry::where('entry_number', $entryNumber)->exists()) {
+                $base = $entryNumber;
+                $suffix = 1;
+                do {
+                    $entryNumber = $base . '-' . $suffix;
+                    $suffix++;
+                } while (JournalEntry::where('entry_number', $entryNumber)->exists());
+            }
+
             $entry = JournalEntry::create([
-                'entry_number'         => $params['entry_number'],
+                'entry_number'         => $entryNumber,
                 'date'                 => $params['date'] ?? now(),
                 'reference'            => $params['reference'] ?? null,
                 'description'          => $params['description'] ?? null,

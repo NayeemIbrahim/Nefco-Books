@@ -254,4 +254,113 @@ class DashboardInvoiceAcidTest extends TestCase
         $this->assertEquals(2000.00, round((float) $entry->lines->sum('debit'), 2));
         $this->assertEquals(2000.00, round((float) $entry->lines->sum('credit'), 2));
     }
+
+    public function test_unpaid_filter_excludes_partially_paid_invoices_and_bills(): void
+    {
+        $customer = Contact::create([
+            'name'     => 'Filter Split Cust ' . uniqid(),
+            'type'     => 'CUSTOMER',
+            'currency' => 'BDT',
+        ]);
+
+        $unpaidNum = 'INV-FLT-UNP-' . uniqid();
+        $partialNum = 'INV-FLT-PRT-' . uniqid();
+
+        $this->actingAs($this->user)->post('/invoices', [
+            'invoice_number' => $unpaidNum,
+            'contact_id'     => $customer->id,
+            'issue_date'     => '2026-11-01',
+            'status'         => 'UNPAID',
+            'line_items'     => [['description' => 'Unpaid Item', 'quantity' => 1, 'unit_price' => 1000]],
+        ])->assertSessionHasNoErrors();
+
+        $this->actingAs($this->user)->post('/invoices', [
+            'invoice_number'     => $partialNum,
+            'contact_id'         => $customer->id,
+            'issue_date'         => '2026-11-02',
+            'status'             => 'UNPAID',
+            'deposit_amount'     => 400,
+            'deposit_account_id' => $this->cashAccount->id,
+            'line_items'         => [['description' => 'Partial Item', 'quantity' => 1, 'unit_price' => 1000]],
+        ])->assertSessionHasNoErrors();
+
+        $unpaidResp = $this->actingAs($this->user)->get('/invoices?status=UNPAID&search=' . urlencode('INV-FLT-'));
+        $unpaidResp->assertOk();
+        $unpaidNums = collect($unpaidResp->original->getData()['page']['props']['invoices']['data'])->pluck('invoice_number');
+        $this->assertTrue($unpaidNums->contains($unpaidNum));
+        $this->assertFalse($unpaidNums->contains($partialNum));
+
+        $partialResp = $this->actingAs($this->user)->get('/invoices?status=PARTIALLY_PAID&search=' . urlencode('INV-FLT-'));
+        $partialResp->assertOk();
+        $partialNums = collect($partialResp->original->getData()['page']['props']['invoices']['data'])->pluck('invoice_number');
+        $this->assertTrue($partialNums->contains($partialNum));
+        $this->assertFalse($partialNums->contains($unpaidNum));
+    }
+
+    public function test_mark_bill_as_paid_creates_vendor_payment_and_clears_vendor_statement_balance(): void
+    {
+        $vendor = Contact::create([
+            'name'     => 'MarkPaid Vendor ' . uniqid(),
+            'type'     => 'VENDOR',
+            'currency' => 'BDT',
+        ]);
+
+        $bill = Bill::create([
+            'bill_number'  => 'BIL-MP-' . uniqid(),
+            'contact_id'   => $vendor->id,
+            'issue_date'   => '2026-11-01',
+            'due_date'     => '2026-11-10',
+            'status'       => 'UNPAID',
+            'subtotal'     => 1800,
+            'total_amount' => 1800,
+            'paid_amount'  => 0,
+        ]);
+
+        $this->actingAs($this->user)->post("/bills/{$bill->id}/mark-paid", [
+            'account_id'     => $this->cashAccount->id,
+            'payment_method' => 'CASH',
+        ])->assertSessionHasNoErrors();
+
+        $bill->refresh();
+        $vendor->refresh();
+        $this->assertEquals('PAID', $bill->status);
+        $this->assertEquals(1800.00, (float) $bill->paid_amount);
+        $this->assertEquals(0.00, (float) $vendor->current_balance);
+
+        $payment = Payment::where('bill_id', $bill->id)->where('type', 'VENDOR_PAYMENT')->first();
+        $this->assertNotNull($payment);
+        $this->assertEquals(1800.00, (float) $payment->amount);
+
+        $stmt = app(ReportService::class)->getVendorStatement($vendor->id, ['preset' => 'ALL_TIME']);
+        $this->assertEquals(0.00, $stmt['current_balance']);
+        $this->assertEquals(0.00, $stmt['closing_balance']);
+    }
+
+    public function test_invoice_creation_survives_orphan_journal_entry_number_collision(): void
+    {
+        $customer = Contact::create([
+            'name'     => 'Orphan JRN Cust ' . uniqid(),
+            'type'     => 'CUSTOMER',
+            'currency' => 'BDT',
+        ]);
+
+        $invNum = 'INV-ORPH-' . uniqid();
+
+        JournalEntry::create([
+            'entry_number' => 'JRN-INV-' . $invNum,
+            'date'         => '2026-11-01',
+            'status'       => 'POSTED',
+            'description'  => 'Stale orphan entry',
+        ]);
+
+        $this->actingAs($this->user)->post('/invoices', [
+            'invoice_number' => $invNum,
+            'contact_id'     => $customer->id,
+            'issue_date'     => '2026-11-01',
+            'status'         => 'UNPAID',
+            'line_items'     => [['description' => 'Orphan Test', 'quantity' => 1, 'unit_price' => 500]],
+        ])->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('invoices', ['invoice_number' => $invNum]);
+    }
 }

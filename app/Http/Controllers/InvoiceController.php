@@ -36,33 +36,40 @@ class InvoiceController extends Controller
         if ($status = $request->input('status')) {
             $normStatus = strtoupper(str_replace(' ', '_', $status));
             if ($normStatus === 'UNPAID') {
-                $query->where('status', '!=', 'PAID')
-                      ->where('status', '!=', 'VOID')
+                $query->whereNotIn('status', ['PAID', 'PARTIALLY_PAID', 'DRAFT', 'VOID'])
                       ->where(function ($q) {
-                          $q->whereColumn('paid_amount', '<', 'total_amount')
+                          $q->where('paid_amount', '<=', 0)
                             ->orWhereNull('paid_amount');
                       });
             } elseif ($normStatus === 'PARTIALLY_PAID') {
-                $query->where(function ($q) {
-                    $q->where('status', 'PARTIALLY_PAID')
-                      ->orWhere(function ($sub) {
-                          $sub->where('paid_amount', '>', 0)
-                              ->whereColumn('paid_amount', '<', 'total_amount');
+                $query->whereNotIn('status', ['PAID', 'DRAFT', 'VOID'])
+                      ->where(function ($q) {
+                          $q->where('status', 'PARTIALLY_PAID')
+                            ->orWhere(function ($sub) {
+                                $sub->where('paid_amount', '>', 0)
+                                    ->whereColumn('paid_amount', '<', 'total_amount');
+                            });
                       });
-                });
             } elseif ($normStatus === 'PAID') {
                 $query->where(function ($q) {
                     $q->where('status', 'PAID')
-                      ->orWhereColumn('paid_amount', '>=', 'total_amount');
-                });
-            } elseif ($normStatus === 'OVERDUE') {
-                $query->where(function ($q) {
-                    $q->where('status', 'OVERDUE')
                       ->orWhere(function ($sub) {
-                          $sub->whereDate('due_date', '<', now()->toDateString())
-                              ->whereColumn('paid_amount', '<', 'total_amount');
+                          $sub->where('total_amount', '>', 0)
+                              ->whereColumn('paid_amount', '>=', 'total_amount');
                       });
                 });
+            } elseif ($normStatus === 'OVERDUE') {
+                $query->whereNotIn('status', ['PAID', 'DRAFT', 'VOID'])
+                      ->where(function ($q) {
+                          $q->where('status', 'OVERDUE')
+                            ->orWhere(function ($sub) {
+                                $sub->whereDate('due_date', '<', now()->toDateString())
+                                    ->where(function ($p) {
+                                        $p->whereColumn('paid_amount', '<', 'total_amount')
+                                          ->orWhereNull('paid_amount');
+                                    });
+                            });
+                      });
             } elseif ($normStatus === 'DRAFT') {
                 $query->where('status', 'DRAFT');
             } elseif ($normStatus !== 'ALL') {
@@ -150,8 +157,9 @@ class InvoiceController extends Controller
                 $contact->update(['whatsapp_number' => $validated['whatsapp_number']]);
             }
         } else {
+            $contactName = trim((string) ($validated['contact_name'] ?? '')) ?: 'General Customer';
             $contact = Contact::firstOrCreate(
-                ['name' => $validated['contact_name'] ?? 'General Customer'],
+                ['name' => $contactName],
                 [
                     'type'            => 'CUSTOMER',
                     'currency'        => 'BDT',

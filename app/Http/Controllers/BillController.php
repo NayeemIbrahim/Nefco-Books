@@ -35,33 +35,40 @@ class BillController extends Controller
         if ($status = $request->input('status')) {
             $normStatus = strtoupper(str_replace(' ', '_', $status));
             if ($normStatus === 'UNPAID') {
-                $query->where('status', '!=', 'PAID')
-                      ->where('status', '!=', 'VOID')
+                $query->whereNotIn('status', ['PAID', 'PARTIALLY_PAID', 'VOID'])
                       ->where(function ($q) {
-                          $q->whereColumn('paid_amount', '<', 'total_amount')
+                          $q->where('paid_amount', '<=', 0)
                             ->orWhereNull('paid_amount');
                       });
             } elseif ($normStatus === 'PARTIALLY_PAID') {
-                $query->where(function ($q) {
-                    $q->where('status', 'PARTIALLY_PAID')
-                      ->orWhere(function ($sub) {
-                          $sub->where('paid_amount', '>', 0)
-                              ->whereColumn('paid_amount', '<', 'total_amount');
+                $query->whereNotIn('status', ['PAID', 'VOID'])
+                      ->where(function ($q) {
+                          $q->where('status', 'PARTIALLY_PAID')
+                            ->orWhere(function ($sub) {
+                                $sub->where('paid_amount', '>', 0)
+                                    ->whereColumn('paid_amount', '<', 'total_amount');
+                            });
                       });
-                });
             } elseif ($normStatus === 'PAID') {
                 $query->where(function ($q) {
                     $q->where('status', 'PAID')
-                      ->orWhereColumn('paid_amount', '>=', 'total_amount');
-                });
-            } elseif ($normStatus === 'OVERDUE') {
-                $query->where(function ($q) {
-                    $q->where('status', 'OVERDUE')
                       ->orWhere(function ($sub) {
-                          $sub->whereDate('due_date', '<', now()->toDateString())
-                              ->whereColumn('paid_amount', '<', 'total_amount');
+                          $sub->where('total_amount', '>', 0)
+                              ->whereColumn('paid_amount', '>=', 'total_amount');
                       });
                 });
+            } elseif ($normStatus === 'OVERDUE') {
+                $query->whereNotIn('status', ['PAID', 'VOID'])
+                      ->where(function ($q) {
+                          $q->where('status', 'OVERDUE')
+                            ->orWhere(function ($sub) {
+                                $sub->whereDate('due_date', '<', now()->toDateString())
+                                    ->where(function ($p) {
+                                        $p->whereColumn('paid_amount', '<', 'total_amount')
+                                          ->orWhereNull('paid_amount');
+                                    });
+                            });
+                      });
             } elseif ($normStatus !== 'ALL') {
                 $query->where('status', $status);
             }
@@ -191,10 +198,14 @@ class BillController extends Controller
             if ($initialPayment > 0) {
                 $paymentAccountId = $validated['deposit_account_id']
                     ?? Account::where('code', '1000')->value('id')
-                    ?? 1;
+                    ?? Account::where('type', 'ASSET')->whereIn('sub_type', ['CASH', 'BANK'])->value('id')
+                    ?? Account::where('type', 'ASSET')->value('id');
 
-                $nextSeq = (int)Payment::where('type', 'VENDOR_PAYMENT')->max('id') + 1;
-                $payNumber = 'VPAY-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+                $nextSeq = (int)Payment::max('id') + 1;
+                do {
+                    $payNumber = 'VPAY-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+                    $nextSeq++;
+                } while (Payment::where('payment_number', $payNumber)->exists());
 
                 $payment = Payment::create([
                     'payment_number'   => $payNumber,
@@ -303,19 +314,66 @@ class BillController extends Controller
         return back()->with('success', "Vendor Bill {$bill->bill_number} updated successfully!");
     }
 
-    public function markAsPaid(Bill $bill): RedirectResponse
+    public function markAsPaid(Request $request, Bill $bill): RedirectResponse
     {
-        if ($bill->status === 'PAID' && (float)$bill->paid_amount >= (float)$bill->total_amount) {
+        if ($bill->status === 'VOID') {
+            return back()->with('error', "Cannot record payment on a VOID bill.");
+        }
+
+        $payNumber = null;
+
+        DB::transaction(function () use ($request, $bill, &$payNumber) {
+            $lockedBill = Bill::lockForUpdate()->findOrFail($bill->id);
+            $actualPaid = round((float) Payment::where('bill_id', $lockedBill->id)->sum('amount'), 2);
+            $remainingDue = round(max(0, (float) $lockedBill->total_amount - $actualPaid), 2);
+
+            if ($remainingDue <= 0.001) {
+                $lockedBill->update([
+                    'status'      => 'PAID',
+                    'paid_amount' => (float) $lockedBill->total_amount,
+                ]);
+                $lockedBill->contact?->syncCurrentBalance();
+                return;
+            }
+
+            $accountId = $request->input('account_id')
+                ?? Account::where('code', '1000')->value('id')
+                ?? Account::where('type', 'ASSET')->whereIn('sub_type', ['CASH', 'BANK'])->value('id')
+                ?? Account::where('type', 'ASSET')->value('id');
+
+            $nextSeq = (int) Payment::max('id') + 1;
+            do {
+                $payNumber = 'VPAY-' . date('Y') . '-' . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+                $nextSeq++;
+            } while (Payment::where('payment_number', $payNumber)->exists());
+
+            $payment = Payment::create([
+                'payment_number'   => $payNumber,
+                'type'             => 'VENDOR_PAYMENT',
+                'contact_id'       => $lockedBill->contact_id,
+                'bill_id'          => $lockedBill->id,
+                'account_id'       => $accountId,
+                'payment_date'     => $request->input('payment_date') ?: now()->toDateString(),
+                'amount'           => $remainingDue,
+                'payment_method'   => $request->input('payment_method') ?: 'CASH',
+                'reference_number' => $request->input('reference_number'),
+                'notes'            => "Full payment made on Vendor Bill #{$lockedBill->bill_number}",
+            ]);
+
+            $this->accountingService->postVendorPayment($payment);
+
+            $lockedBill->update([
+                'status'      => 'PAID',
+                'paid_amount' => (float) $lockedBill->total_amount,
+            ]);
+
+            $lockedBill->contact?->syncCurrentBalance();
+        });
+
+        if (! $payNumber) {
             return back()->with('info', "Bill {$bill->bill_number} is already marked as PAID.");
         }
 
-        $bill->update([
-            'status'      => 'PAID',
-            'paid_amount' => $bill->total_amount,
-        ]);
-
-        $bill->contact?->syncCurrentBalance();
-
-        return back()->with('success', "Bill {$bill->bill_number} marked as PAID.");
+        return back()->with('success', "Vendor Payment voucher #{$payNumber} generated and Bill {$bill->bill_number} marked as PAID!");
     }
 }

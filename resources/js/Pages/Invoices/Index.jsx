@@ -28,6 +28,7 @@ export default function InvoicesIndex({ invoices, contacts, items, filters, next
   const [editingInvoiceId, setEditingInvoiceId] = useState(null);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [notification, setNotification] = useState(flash?.success || null);
+  const [formError, setFormError] = useState(null);
 
   const contactList = contacts || [];
   const accountsList = deposit_accounts || [];
@@ -321,19 +322,31 @@ export default function InvoicesIndex({ invoices, contacts, items, filters, next
     }
 
     if (editingInvoiceId) {
+      setFormError(null);
       router.post(`/invoices/${editingInvoiceId}`, formData, {
         onSuccess: () => {
           setIsDrawerOpen(false);
           resetForm();
+          setFormError(null);
           setNotification("✅ Invoice updated successfully!");
+        },
+        onError: (errors) => {
+          const msg = Object.values(errors || {}).flat().join(" ");
+          setFormError(msg || "Failed to update invoice. Please check your fields.");
         },
       });
     } else {
+      setFormError(null);
       router.post("/invoices", formData, {
         onSuccess: () => {
           setIsDrawerOpen(false);
           resetForm();
+          setFormError(null);
           setNotification("✅ Invoice issued & posted to general ledger!");
+        },
+        onError: (errors) => {
+          const msg = Object.values(errors || {}).flat().join(" ");
+          setFormError(msg || "Failed to create invoice. Please check your fields.");
         },
       });
     }
@@ -352,6 +365,15 @@ export default function InvoicesIndex({ invoices, contacts, items, filters, next
       <Head title="Invoices & Sales - Nefco Books" />
 
       <div className="space-y-6">
+        {formError && (
+          <div className="flex items-center justify-between p-3.5 bg-red-50 border border-red-200 text-red-800 text-xs font-semibold rounded-lg shadow-xs">
+            <span>{formError}</span>
+            <button onClick={() => setFormError(null)} className="text-red-600 hover:text-red-900">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {notification && (
           <div className="flex items-center justify-between p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-lg shadow-xs">
             <span>{notification}</span>
