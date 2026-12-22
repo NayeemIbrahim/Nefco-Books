@@ -84,9 +84,17 @@ class DashboardInvoiceAcidTest extends TestCase
         $this->assertEquals(4500.00, (float) $foundCustomer['due_amount']);
         $this->assertEquals(
             round((float) $customerDues->sum('due_amount'), 2),
+            round((float) $props['receivables']['net_total'], 2)
+        );
+        $this->assertEquals(
+            round((float) $props['receivables']['unpaid_amount'] + (float) $props['receivables']['partially_paid_amount'], 2),
             round((float) $props['receivables']['total'], 2)
         );
-        $this->assertGreaterThanOrEqual(3000.00, (float) $props['payables']['total']);
+        $this->assertEquals(
+            round((float) $props['payables']['unpaid_amount'] + (float) $props['payables']['partially_paid_amount'], 2),
+            round((float) $props['payables']['total'], 2)
+        );
+        $this->assertGreaterThanOrEqual(3000.00, (float) $props['payables']['net_total']);
     }
 
     public function test_create_invoice_with_old_date_and_duplicate_number_no_500(): void

@@ -127,6 +127,12 @@ export default function Dashboard({ receivables, payables, customerDues, recentB
                 <div className="text-3xl font-black text-slate-900 mt-3 font-mono">
                   {formatBDT(recTotal)}
                 </div>
+                {(receivables?.opening_balance_total || 0) !== 0 && (
+                  <p className="text-[11px] text-slate-500 mt-1 font-mono">
+                    Incl. Opening Bal.: {formatBDT(receivables?.net_total || 0)}
+                    {" "}(OB: {formatBDT(receivables?.opening_balance_total || 0)})
+                  </p>
+                )}
               </div>
               <Link
                 href="/sales/invoices?status=UNPAID"
@@ -223,6 +229,12 @@ export default function Dashboard({ receivables, payables, customerDues, recentB
                 <div className="text-3xl font-black text-slate-900 mt-3 font-mono">
                   {formatBDT(payTotal)}
                 </div>
+                {(payables?.opening_balance_total || 0) !== 0 && (
+                  <p className="text-[11px] text-slate-500 mt-1 font-mono">
+                    Incl. Opening Bal.: {formatBDT(payables?.net_total || 0)}
+                    {" "}(OB: {formatBDT(payables?.opening_balance_total || 0)})
+                  </p>
+                )}
               </div>
               <Link
                 href="/purchases/bills?status=UNPAID"
