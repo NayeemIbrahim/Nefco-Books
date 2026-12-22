@@ -98,7 +98,10 @@ class InvoiceController extends Controller
         $depositAccounts = Account::whereIn('code', ['1000', '1010', '1020'])->get(['id', 'name', 'code']);
 
         $nextSeq = (int)Invoice::max('id') + 1;
-        $nextInvoiceNumber = 'INV-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+        do {
+            $nextInvoiceNumber = 'INV-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+            $nextSeq++;
+        } while (Invoice::where('invoice_number', $nextInvoiceNumber)->exists());
         $nextOrderNumber = 'ORD-0001';
 
         return Inertia::render('Invoices/Index', [
@@ -115,7 +118,7 @@ class InvoiceController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'invoice_number'         => 'nullable|string|max:100',
+            'invoice_number'         => 'nullable|string|max:100|unique:invoices,invoice_number',
             'order_number'           => 'nullable|string|max:100',
             'contact_id'             => 'nullable|exists:contacts,id',
             'contact_name'           => 'nullable|string|max:255',
@@ -202,10 +205,50 @@ class InvoiceController extends Controller
             $depositAmount = (float)($validated['deposit_amount'] ?? 0);
             $depositAmount = min($totalAmount, max(0, $depositAmount));
 
-            $nextSeq = (int)Invoice::max('id') + 1;
-            $invNumber = ! empty($validated['invoice_number'])
-                ? $validated['invoice_number']
-                : 'INV-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+            $invYear = date('Y');
+            try {
+                if (! empty($validated['issue_date'])) {
+                    $parsedIssue = \Carbon\Carbon::parse($validated['issue_date']);
+                    $invYear = $parsedIssue->format('Y');
+                    // Clamp to MySQL TIMESTAMP safe range (1970-01-02 to 2037-12-31)
+                    if ($parsedIssue->year < 1970) {
+                        $parsedIssue = \Carbon\Carbon::create(1970, 1, 2, 0, 0, 0);
+                    } elseif ($parsedIssue->year > 2037) {
+                        $parsedIssue = \Carbon\Carbon::create(2037, 12, 31, 0, 0, 0);
+                    }
+                    $issueDate = $parsedIssue->toDateTimeString();
+                } else {
+                    $issueDate = now()->toDateTimeString();
+                }
+            } catch (\Throwable $e) {
+                $issueDate = now()->toDateTimeString();
+            }
+
+            try {
+                if (! empty($validated['due_date'])) {
+                    $parsedDue = \Carbon\Carbon::parse($validated['due_date']);
+                    if ($parsedDue->year < 1970) {
+                        $parsedDue = \Carbon\Carbon::create(1970, 1, 2, 0, 0, 0);
+                    } elseif ($parsedDue->year > 2037) {
+                        $parsedDue = \Carbon\Carbon::create(2037, 12, 31, 0, 0, 0);
+                    }
+                    $dueDate = $parsedDue->toDateTimeString();
+                } else {
+                    $dueDate = $issueDate;
+                }
+            } catch (\Throwable $e) {
+                $dueDate = $issueDate;
+            }
+
+            if (! empty($validated['invoice_number'])) {
+                $invNumber = trim($validated['invoice_number']);
+            } else {
+                $nextSeq = (int)Invoice::max('id') + 1;
+                do {
+                    $invNumber = 'INV-' . $invYear . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+                    $nextSeq++;
+                } while (Invoice::where('invoice_number', $invNumber)->exists());
+            }
 
             if (! empty($validated['order_number'])) {
                 $orderNumber = $validated['order_number'];
@@ -213,9 +256,6 @@ class InvoiceController extends Controller
                 $custCount = Invoice::where('contact_id', $contact->id)->count() + 1;
                 $orderNumber = 'ORD-' . str_pad((string)$custCount, 4, '0', STR_PAD_LEFT);
             }
-
-            $issueDate = ! empty($validated['issue_date']) ? $validated['issue_date'] : now();
-            $dueDate   = ! empty($validated['due_date']) ? $validated['due_date'] : $issueDate;
 
             $reqStatus = $validated['status'] ?? 'UNPAID';
             if ($reqStatus === 'DRAFT') {
@@ -258,10 +298,14 @@ class InvoiceController extends Controller
                 if ($depositAmount > 0) {
                     $depositAccountId = $validated['deposit_account_id']
                         ?? Account::where('code', '1000')->value('id')
-                        ?? 1;
+                        ?? Account::where('type', 'ASSET')->whereIn('sub_type', ['CASH', 'BANK'])->value('id')
+                        ?? Account::where('type', 'ASSET')->value('id');
 
-                    $nextPaySeq = (int)Payment::where('type', 'CUSTOMER_PAYMENT')->max('id') + 1;
-                    $payNumber = 'PAY-' . date('Y') . '-' . str_pad((string)$nextPaySeq, 4, '0', STR_PAD_LEFT);
+                    $nextPaySeq = (int)Payment::max('id') + 1;
+                    do {
+                        $payNumber = 'PAY-' . date('Y') . '-' . str_pad((string)$nextPaySeq, 4, '0', STR_PAD_LEFT);
+                        $nextPaySeq++;
+                    } while (Payment::where('payment_number', $payNumber)->exists());
 
                     $payment = Payment::create([
                         'payment_number'   => $payNumber,
@@ -308,7 +352,7 @@ class InvoiceController extends Controller
     public function update(Request $request, Invoice $invoice): RedirectResponse
     {
         $validated = $request->validate([
-            'invoice_number'   => 'nullable|string|max:100',
+            'invoice_number'   => 'nullable|string|max:100|unique:invoices,invoice_number,' . $invoice->id,
             'order_number'     => 'nullable|string|max:100',
             'contact_name'     => 'nullable|string|max:255',
             'whatsapp_number'  => 'nullable|string|max:50',
@@ -371,25 +415,65 @@ class InvoiceController extends Controller
             $adjustment      = (float)($validated['adjustment'] ?? 0);
             $totalAmount     = max(0, round($subtotal - $discountAmount + $shippingCharges + $adjustment, 2));
 
-            $invoice->update([
-                'invoice_number'   => $validated['invoice_number'] ?? $invoice->invoice_number,
-                'order_number'     => $validated['order_number'] ?? $invoice->order_number,
+            $lockedInvoice = Invoice::lockForUpdate()->findOrFail($invoice->id);
+            $actualPaid = round((float) \App\Models\PaymentAllocation::where('invoice_id', $lockedInvoice->id)->sum('amount'), 2);
+            $requestedStatus = $validated['status'];
+
+            if (in_array($requestedStatus, ['DRAFT', 'VOID'])) {
+                $effectiveStatus = $requestedStatus;
+            } elseif ($actualPaid >= $totalAmount && $totalAmount > 0) {
+                $effectiveStatus = 'PAID';
+            } elseif ($actualPaid > 0) {
+                $effectiveStatus = 'PARTIALLY_PAID';
+            } elseif (in_array($requestedStatus, ['PAID', 'PARTIALLY_PAID'])) {
+                $effectiveStatus = 'UNPAID';
+            } else {
+                $effectiveStatus = $requestedStatus;
+            }
+
+            $oldTotal = round((float) $lockedInvoice->total_amount, 2);
+            $wasDraft = $lockedInvoice->status === 'DRAFT';
+
+            $lockedInvoice->update([
+                'invoice_number'   => $validated['invoice_number'] ?? $lockedInvoice->invoice_number,
+                'order_number'     => $validated['order_number'] ?? $lockedInvoice->order_number,
                 'issue_date'       => $validated['issue_date'],
                 'due_date'         => !empty($validated['due_date']) ? $validated['due_date'] : $validated['issue_date'],
-                'status'           => $validated['status'],
+                'status'           => $effectiveStatus,
                 'subtotal'         => $subtotal,
                 'tax_amount'       => 0.00,
                 'discount_amount'  => $discountAmount,
                 'shipping_charges' => $shippingCharges,
                 'adjustment'       => $adjustment,
                 'total_amount'     => $totalAmount,
+                'paid_amount'      => min($actualPaid, $totalAmount),
                 'notes'            => $validated['notes'] ?? null,
-                'terms'            => $validated['terms'] ?? $invoice->terms,
+                'terms'            => $validated['terms'] ?? $lockedInvoice->terms,
                 'attachments'      => $savedAttachments,
             ]);
 
-            $invoice->lineItems()->delete();
-            $invoice->lineItems()->createMany($lineItemsData);
+            $lockedInvoice->lineItems()->delete();
+            $lockedInvoice->lineItems()->createMany($lineItemsData);
+
+            // Keep General Ledger journal entry in sync atomically when invoice total/status changes
+            $existingEntry = \App\Models\JournalEntry::where('source_document_type', 'INVOICE')
+                ->where('source_document_id', $lockedInvoice->id)
+                ->first();
+
+            if (in_array($effectiveStatus, ['DRAFT', 'VOID'])) {
+                if ($existingEntry) {
+                    $this->accountingService->deleteJournalEntry($existingEntry);
+                }
+            } elseif ($wasDraft || abs($oldTotal - $totalAmount) > 0.001 || ! $existingEntry) {
+                if ($existingEntry) {
+                    $this->accountingService->deleteJournalEntry($existingEntry);
+                }
+                if ($totalAmount > 0) {
+                    $this->accountingService->postInvoice($lockedInvoice->fresh('contact'));
+                }
+            }
+
+            $lockedInvoice->contact?->syncCurrentBalance();
         });
 
         return back()->with('success', "Invoice #{$invoice->invoice_number} updated successfully!");
@@ -402,18 +486,72 @@ class InvoiceController extends Controller
         return back()->with('success', "WhatsApp status recorded for {$invoice->contact->name}.");
     }
 
-    public function markAsPaid(Invoice $invoice): RedirectResponse
+    public function markAsPaid(Request $request, Invoice $invoice): RedirectResponse
     {
-        if ($invoice->status === 'PAID') {
+        if ($invoice->status === 'DRAFT' || $invoice->status === 'VOID') {
+            return back()->with('error', "Cannot record payment on a {$invoice->status} invoice.");
+        }
+
+        $payNumber = null;
+
+        DB::transaction(function () use ($request, $invoice, &$payNumber) {
+            $lockedInvoice = Invoice::lockForUpdate()->findOrFail($invoice->id);
+            $allocatedPaid = round((float) \App\Models\PaymentAllocation::where('invoice_id', $lockedInvoice->id)->sum('amount'), 2);
+            $remainingDue  = round(max(0, (float) $lockedInvoice->total_amount - $allocatedPaid), 2);
+
+            if ($remainingDue <= 0.001) {
+                $lockedInvoice->update([
+                    'status'      => 'PAID',
+                    'paid_amount' => (float) $lockedInvoice->total_amount,
+                ]);
+                return;
+            }
+
+            $accountId = $request->input('account_id')
+                ?? Account::where('code', '1000')->value('id')
+                ?? Account::where('type', 'ASSET')->whereIn('sub_type', ['CASH', 'BANK'])->value('id')
+                ?? Account::where('type', 'ASSET')->value('id');
+
+            $nextPaySeq = (int) Payment::max('id') + 1;
+            do {
+                $payNumber = 'PAY-' . date('Y') . '-' . str_pad((string) $nextPaySeq, 4, '0', STR_PAD_LEFT);
+                $nextPaySeq++;
+            } while (Payment::where('payment_number', $payNumber)->exists());
+
+            $payment = Payment::create([
+                'payment_number'   => $payNumber,
+                'type'             => 'CUSTOMER_PAYMENT',
+                'contact_id'       => $lockedInvoice->contact_id,
+                'invoice_id'       => $lockedInvoice->id,
+                'account_id'       => $accountId,
+                'payment_date'     => $request->input('payment_date') ?: now()->toDateString(),
+                'amount'           => $remainingDue,
+                'payment_method'   => $request->input('payment_method') ?: 'CASH',
+                'reference_number' => $request->input('reference_number'),
+                'notes'            => "Full payment received on Invoice #{$lockedInvoice->invoice_number}",
+            ]);
+
+            $this->accountingService->postCustomerPayment($payment);
+
+            \App\Models\PaymentAllocation::create([
+                'payment_id' => $payment->id,
+                'invoice_id' => $lockedInvoice->id,
+                'amount'     => $remainingDue,
+            ]);
+
+            $lockedInvoice->update([
+                'status'      => 'PAID',
+                'paid_amount' => (float) $lockedInvoice->total_amount,
+            ]);
+
+            $lockedInvoice->contact?->syncCurrentBalance();
+        });
+
+        if (! $payNumber) {
             return back()->with('info', "Invoice #{$invoice->invoice_number} is already marked as PAID.");
         }
 
-        $invoice->update([
-            'status'      => 'PAID',
-            'paid_amount' => $invoice->total_amount,
-        ]);
-
-        return back()->with('success', "Invoice #{$invoice->invoice_number} marked as PAID.");
+        return back()->with('success', "Payment receipt #{$payNumber} generated and Invoice #{$invoice->invoice_number} marked as PAID!");
     }
 
     public function issueDraft(Invoice $invoice): RedirectResponse

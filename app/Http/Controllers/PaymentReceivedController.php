@@ -66,8 +66,11 @@ class PaymentReceivedController extends Controller
             ->whereMonth('payment_date', now()->month)
             ->sum('amount');
 
-        $nextSeq = (int) Payment::where('type', 'CUSTOMER_PAYMENT')->max('id') + 1;
-        $nextPaymentNumber = 'PAY-' . date('Y') . '-' . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+        $nextSeq = (int) Payment::max('id') + 1;
+        do {
+            $nextPaymentNumber = 'PAY-' . date('Y') . '-' . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+            $nextSeq++;
+        } while (Payment::where('payment_number', $nextPaymentNumber)->exists());
 
         return Inertia::render('Sales/PaymentsReceived/Index', [
             'payments'            => $payments,
@@ -88,7 +91,7 @@ class PaymentReceivedController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'payment_number'           => 'nullable|string|max:100',
+            'payment_number'           => 'nullable|string|max:100|unique:payments,payment_number',
             'contact_id'               => 'required|exists:contacts,id',
             'invoice_id'               => 'nullable|exists:invoices,id',
             'account_id'               => 'required|exists:accounts,id',
@@ -103,12 +106,19 @@ class PaymentReceivedController extends Controller
             'allocations.*.amount'     => 'required_with:allocations|numeric|min:0',
         ]);
 
-        $nextSeq = (int) Payment::where('type', 'CUSTOMER_PAYMENT')->max('id') + 1;
-        $payNumber = ! empty($validated['payment_number'])
-            ? $validated['payment_number']
-            : 'PAY-' . date('Y') . '-' . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+        $payNumber = null;
 
-        DB::transaction(function () use ($validated, $payNumber) {
+        DB::transaction(function () use ($validated, &$payNumber) {
+            if (! empty($validated['payment_number'])) {
+                $payNumber = trim($validated['payment_number']);
+            } else {
+                $nextSeq = (int) Payment::max('id') + 1;
+                do {
+                    $payNumber = 'PAY-' . date('Y') . '-' . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+                    $nextSeq++;
+                } while (Payment::where('payment_number', $payNumber)->exists());
+            }
+
             $payment = Payment::create([
                 'payment_number'   => $payNumber,
                 'type'             => 'CUSTOMER_PAYMENT',
@@ -180,27 +190,22 @@ class PaymentReceivedController extends Controller
         }
 
         DB::transaction(function () use ($payment) {
-            // Roll back all invoice allocations & sync affected invoices + customer balance
-            $this->allocationService->removeAllocationsAndSync($payment);
+            $lockedPayment = Payment::lockForUpdate()->findOrFail($payment->id);
 
-            // Delete journal entry & lines
-            if ($entry = JournalEntry::where('source_document_type', 'PAYMENT')->where('source_document_id', $payment->id)->first()) {
-                // Reverse account balance changes
-                foreach ($entry->lines as $line) {
-                    $account = $line->account;
-                    if ($account) {
-                        if (in_array($account->type, ['ASSET', 'EXPENSE'])) {
-                            $account->decrement('balance', (float) $line->debit - (float) $line->credit);
-                        } else {
-                            $account->decrement('balance', (float) $line->credit - (float) $line->debit);
-                        }
-                    }
-                }
-                $entry->lines()->delete();
-                $entry->delete();
+            // Roll back all invoice allocations & sync affected invoices + customer balance
+            $this->allocationService->removeAllocationsAndSync($lockedPayment);
+
+            // Delete journal entry & lines atomically with account locks
+            $entries = JournalEntry::where('source_document_type', 'PAYMENT')
+                ->where('source_document_id', $lockedPayment->id)
+                ->get();
+            foreach ($entries as $entry) {
+                $this->accountingService->deleteJournalEntry($entry);
             }
 
-            $payment->delete();
+            $contact = $lockedPayment->contact;
+            $lockedPayment->delete();
+            $contact?->syncCurrentBalance();
         });
 
         return back()->with('success', "Payment #{$payment->payment_number} removed and ledger updated.");

@@ -17,40 +17,43 @@ class PaymentAllocationService
      */
     public function allocateFifo(Payment $payment): void
     {
-        $remainingPayment = round((float) $payment->amount, 2);
-        if ($remainingPayment <= 0) {
-            return;
-        }
-
-        $invoices = Invoice::where('contact_id', $payment->contact_id)
-            ->whereNotIn('status', ['PAID', 'DRAFT', 'VOID'])
-            ->whereRaw('COALESCE(paid_amount, 0) < total_amount')
-            ->orderByRaw('COALESCE(due_date, issue_date) ASC')
-            ->orderBy('issue_date', 'ASC')
-            ->orderBy('id', 'ASC')
-            ->lockForUpdate()
-            ->get();
-
-        $allocations = [];
-        foreach ($invoices as $invoice) {
+        DB::transaction(function () use ($payment) {
+            $lockedPayment = Payment::lockForUpdate()->findOrFail($payment->id);
+            $remainingPayment = round((float) $lockedPayment->amount, 2);
             if ($remainingPayment <= 0) {
-                break;
+                return;
             }
-            $due = round(max(0, (float) $invoice->total_amount - (float) $invoice->paid_amount), 2);
-            if ($due <= 0) {
-                continue;
-            }
-            $allocAmount = min($remainingPayment, $due);
-            if ($allocAmount > 0) {
-                $allocations[] = [
-                    'invoice_id' => $invoice->id,
-                    'amount'     => $allocAmount,
-                ];
-                $remainingPayment = round($remainingPayment - $allocAmount, 2);
-            }
-        }
 
-        $this->applyManualAllocations($payment, $allocations);
+            $invoices = Invoice::where('contact_id', $lockedPayment->contact_id)
+                ->whereNotIn('status', ['PAID', 'DRAFT', 'VOID'])
+                ->whereRaw('COALESCE(paid_amount, 0) < total_amount')
+                ->orderByRaw('COALESCE(due_date, issue_date) ASC')
+                ->orderBy('issue_date', 'ASC')
+                ->orderBy('id', 'ASC')
+                ->lockForUpdate()
+                ->get();
+
+            $allocations = [];
+            foreach ($invoices as $invoice) {
+                if ($remainingPayment <= 0) {
+                    break;
+                }
+                $due = round(max(0, (float) $invoice->total_amount - (float) $invoice->paid_amount), 2);
+                if ($due <= 0) {
+                    continue;
+                }
+                $allocAmount = min($remainingPayment, $due);
+                if ($allocAmount > 0) {
+                    $allocations[] = [
+                        'invoice_id' => $invoice->id,
+                        'amount'     => $allocAmount,
+                    ];
+                    $remainingPayment = round($remainingPayment - $allocAmount, 2);
+                }
+            }
+
+            $this->applyManualAllocations($lockedPayment, $allocations);
+        });
     }
 
     /**
@@ -59,25 +62,28 @@ class PaymentAllocationService
      */
     public function allocateSingleInvoice(Payment $payment, int $invoiceId): void
     {
-        $invoice = Invoice::lockForUpdate()->find($invoiceId);
-        if (! $invoice || (int) $invoice->contact_id !== (int) $payment->contact_id) {
-            throw ValidationException::withMessages([
-                'invoice_id' => 'Selected invoice does not belong to this customer.',
-            ]);
-        }
+        DB::transaction(function () use ($payment, $invoiceId) {
+            $lockedPayment = Payment::lockForUpdate()->findOrFail($payment->id);
+            $invoice = Invoice::lockForUpdate()->find($invoiceId);
+            if (! $invoice || (int) $invoice->contact_id !== (int) $lockedPayment->contact_id) {
+                throw ValidationException::withMessages([
+                    'invoice_id' => 'Selected invoice does not belong to this customer.',
+                ]);
+            }
 
-        $otherPaid = (float) PaymentAllocation::where('invoice_id', $invoice->id)
-            ->where('payment_id', '!=', $payment->id)
-            ->sum('amount');
+            $otherPaid = (float) PaymentAllocation::where('invoice_id', $invoice->id)
+                ->where('payment_id', '!=', $lockedPayment->id)
+                ->sum('amount');
 
-        $due = round(max(0, (float) $invoice->total_amount - $otherPaid), 2);
-        $allocAmount = min(round((float) $payment->amount, 2), $due);
+            $due = round(max(0, (float) $invoice->total_amount - $otherPaid), 2);
+            $allocAmount = min(round((float) $lockedPayment->amount, 2), $due);
 
-        $allocations = $allocAmount > 0
-            ? [['invoice_id' => $invoice->id, 'amount' => $allocAmount]]
-            : [];
+            $allocations = $allocAmount > 0
+                ? [['invoice_id' => $invoice->id, 'amount' => $allocAmount]]
+                : [];
 
-        $this->applyManualAllocations($payment, $allocations);
+            $this->applyManualAllocations($lockedPayment, $allocations);
+        });
     }
 
     /**
@@ -89,6 +95,8 @@ class PaymentAllocationService
     public function applyManualAllocations(Payment $payment, array $allocations): void
     {
         DB::transaction(function () use ($payment, $allocations) {
+            $payment = Payment::lockForUpdate()->findOrFail($payment->id);
+
             // Normalize & aggregate allocations by invoice_id to prevent duplicate invoice rows
             $normalized = [];
             foreach ($allocations as $row) {

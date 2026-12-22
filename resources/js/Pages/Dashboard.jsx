@@ -12,16 +12,19 @@ import {
   AlertCircle,
   CreditCard,
   Send,
+  Users,
 } from "lucide-react";
 import { Head, Link, usePage } from "@inertiajs/react";
 
-export default function Dashboard({ receivables, payables, recentBookings }) {
+export default function Dashboard({ receivables, payables, customerDues, recentBookings }) {
   const { company } = usePage().props;
   const recTotal = receivables?.total ?? 0;
   const payTotal = payables?.total ?? 0;
 
   const dueInvoices = receivables?.due_invoices || [];
   const dueBills = payables?.due_bills || [];
+  const customerDueList = customerDues || [];
+  const customerDueTotal = customerDueList.reduce((sum, c) => sum + (parseFloat(c.due_amount) || 0), 0);
   const bookingList = recentBookings || [];
 
   return (
@@ -298,6 +301,98 @@ export default function Dashboard({ receivables, payables, recentBookings }) {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+
+        {/* Customer Due List Section */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <Users className="h-4 w-4 text-blue-600" />
+                <span>Customer List & Total Due Amount</span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                Actual receivable balance per customer (Opening Balance + Invoices − Payments Received)
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <span className="text-[10px] font-semibold uppercase text-slate-400 block">Total Customer Due</span>
+                <span className="text-sm font-black font-mono text-blue-700">{formatBDT(customerDueTotal)}</span>
+              </div>
+              <Link
+                href="/reports/customer-balance-summary"
+                className="text-xs text-blue-600 hover:text-blue-700 font-semibold whitespace-nowrap"
+              >
+                Full Report →
+              </Link>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-xs text-left text-slate-600">
+              <thead className="bg-slate-50 text-slate-500 uppercase font-semibold text-[10px]">
+                <tr>
+                  <th className="py-2.5 px-3">Customer</th>
+                  <th className="py-2.5 px-3">Phone</th>
+                  <th className="py-2.5 px-3 text-right">Opening Bal.</th>
+                  <th className="py-2.5 px-3 text-right">Total Invoiced</th>
+                  <th className="py-2.5 px-3 text-right">Total Received</th>
+                  <th className="py-2.5 px-3 text-right">Total Due (BDT)</th>
+                  <th className="py-2.5 px-3 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {customerDueList.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-6 text-center text-slate-400">
+                      🎉 No customers have an outstanding due balance.
+                    </td>
+                  </tr>
+                ) : (
+                  customerDueList.map((cust) => (
+                    <tr key={cust.id} className="hover:bg-blue-50/30 transition">
+                      <td className="py-2.5 px-3 font-semibold text-slate-900">{cust.name}</td>
+                      <td className="py-2.5 px-3 text-slate-500 font-mono">{cust.phone || "-"}</td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-600">{formatBDT(cust.opening_balance)}</td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-700">{formatBDT(cust.total_invoiced)}</td>
+                      <td className="py-2.5 px-3 text-right font-mono text-emerald-700">{formatBDT(cust.total_received)}</td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-blue-700">{formatBDT(cust.due_amount)}</td>
+                      <td className="py-2.5 px-3 text-center">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Link
+                            href={`/reports/customer-statement?contact_id=${cust.id}&preset=ALL_TIME`}
+                            className="px-2 py-1 text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded transition"
+                          >
+                            Statement
+                          </Link>
+                          <Link
+                            href="/sales/payments-received"
+                            className="px-2 py-1 text-[10px] font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 rounded transition"
+                          >
+                            Receive
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {customerDueList.length > 0 && (
+                <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-bold text-slate-900">
+                  <tr>
+                    <td colSpan={5} className="py-2.5 px-3 text-right uppercase text-[11px]">
+                      Total Receivable Due ({customerDueList.length} {customerDueList.length === 1 ? "Customer" : "Customers"})
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-sm text-blue-700">
+                      {formatBDT(customerDueTotal)}
+                    </td>
+                    <td />
+                  </tr>
+                </tfoot>
+              )}
+            </table>
           </div>
         </div>
 

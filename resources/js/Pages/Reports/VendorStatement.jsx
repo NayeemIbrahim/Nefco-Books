@@ -175,27 +175,37 @@ export default function VendorStatement({
                     </td>
                     <td className="py-2 px-3 font-mono font-semibold">
                       {entry.type === "BILL" ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenBillModal(entry.bill || {
-                            id: entry.id,
-                            bill_number: entry.reference,
-                            issue_date: entry.date,
-                            total_amount: entry.credit,
-                            paid_amount: 0,
-                            contact: contact,
-                            status: entry.credit > 0 ? "UNPAID" : "PAID",
-                          })}
-                          className="text-amber-700 hover:text-amber-900 hover:underline font-bold text-left inline-flex items-center gap-1 cursor-pointer"
-                          title="Click to view & update bill"
-                        >
-                          <span>{entry.reference}</span>
-                          <ExternalLink className="h-3 w-3 text-amber-500" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenBillModal(entry.bill || {
+                              id: entry.id,
+                              bill_number: entry.reference,
+                              issue_date: entry.date,
+                              total_amount: entry.credit,
+                              paid_amount: 0,
+                              contact: contact,
+                              status: entry.credit > 0 ? "UNPAID" : "PAID",
+                            })}
+                            className="print:hidden text-amber-700 hover:text-amber-900 hover:underline font-bold text-left inline-flex items-center gap-1 cursor-pointer"
+                            title="Click to view & update bill"
+                          >
+                            <span>{entry.reference}</span>
+                            <ExternalLink className="h-3 w-3 text-amber-500" />
+                          </button>
+                          <span className="hidden print:inline text-slate-900 font-bold">
+                            {entry.reference}
+                          </span>
+                        </>
                       ) : entry.type === "PAYMENT" ? (
-                        <Link href="/purchases/payments-made" className="text-emerald-700 hover:text-emerald-900 hover:underline">
-                          {entry.reference}
-                        </Link>
+                        <>
+                          <Link href="/purchases/payments-made" className="print:hidden text-emerald-700 hover:text-emerald-900 hover:underline">
+                            {entry.reference}
+                          </Link>
+                          <span className="hidden print:inline text-slate-900 font-bold">
+                            {entry.reference}
+                          </span>
+                        </>
                       ) : (
                         <span className="text-slate-800">{entry.reference}</span>
                       )}

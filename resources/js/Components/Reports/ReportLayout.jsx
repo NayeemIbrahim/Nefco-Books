@@ -11,10 +11,11 @@ export default function ReportLayout({
   onFilterChange,
   extraFilters,
   hideDateFilter = false,
+  defaultPreset = "THIS_MONTH",
 }) {
   const { company } = usePage().props;
   const safeFilters = (filters && typeof filters === "object" && !Array.isArray(filters)) ? filters : {};
-  const [selectedPreset, setSelectedPreset] = React.useState(safeFilters.preset || "THIS_MONTH");
+  const [selectedPreset, setSelectedPreset] = React.useState(safeFilters.preset || defaultPreset);
   const [startDate, setStartDate] = React.useState(safeFilters.start_date || "");
   const [endDate, setEndDate] = React.useState(safeFilters.end_date || "");
   const [sortOrder, setSortOrder] = React.useState(
@@ -154,7 +155,7 @@ export default function ReportLayout({
                     onChange={(e) => applyPreset(e.target.value)}
                     className="text-xs font-semibold py-1.5 px-3 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white text-slate-800 cursor-pointer shadow-xs"
                   >
-                    <option value="THIS_MONTH">This Month (Default)</option>
+                    <option value="THIS_MONTH">This Month</option>
                     <option value="TODAY">Today</option>
                     <option value="THIS_WEEK">This Week</option>
                     <option value="THIS_QUARTER">This Quarter</option>

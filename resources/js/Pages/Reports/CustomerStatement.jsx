@@ -121,6 +121,7 @@ export default function CustomerStatement({
       title={`Customer Statement - ${contact ? contact.name : "Select Customer"}`}
       subtitle={contact ? `Statement of Account for ${contact.name} (${contact.phone || contact.email || "No contact info"})` : ""}
       filters={filters}
+      defaultPreset="ALL_TIME"
       extraFilters={customerPicker}
     >
       <div className="space-y-6">
@@ -177,28 +178,36 @@ export default function CustomerStatement({
                     </td>
                     <td className="py-2 px-3 font-mono font-semibold">
                       {entry.type === "INVOICE" ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenInvoiceModal(entry.invoice || {
-                            id: entry.id,
-                            invoice_number: entry.reference,
-                            issue_date: entry.date,
-                            total_amount: entry.debit,
-                            paid_amount: 0,
-                            contact: contact,
-                            status: entry.debit > 0 ? "UNPAID" : "PAID",
-                          })}
-                          className="text-blue-600 hover:text-blue-800 hover:underline font-bold text-left inline-flex items-center gap-1 cursor-pointer"
-                          title="Click to view & update invoice"
-                        >
-                          <span>{entry.reference}</span>
-                          <ExternalLink className="h-3 w-3 text-blue-400" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenInvoiceModal(entry.invoice || {
+                              id: entry.id,
+                              invoice_number: entry.reference,
+                              issue_date: entry.date,
+                              total_amount: entry.debit,
+                              paid_amount: 0,
+                              contact: contact,
+                              status: entry.debit > 0 ? "UNPAID" : "PAID",
+                            })}
+                            className="print:hidden text-blue-600 hover:text-blue-800 hover:underline font-bold text-left inline-flex items-center gap-1 cursor-pointer"
+                            title="Click to view & update invoice"
+                          >
+                            <span>{entry.reference}</span>
+                            <ExternalLink className="h-3 w-3 text-blue-400" />
+                          </button>
+                          <span className="hidden print:inline text-slate-900 font-bold">
+                            {entry.reference}
+                          </span>
+                        </>
                       ) : entry.type === "PAYMENT" ? (
                         <div>
-                          <Link href="/sales/payments-received" className="text-emerald-700 hover:text-emerald-900 hover:underline font-bold">
+                          <Link href="/sales/payments-received" className="print:hidden text-emerald-700 hover:text-emerald-900 hover:underline font-bold">
                             {entry.reference}
                           </Link>
+                          <span className="hidden print:inline text-slate-900 font-bold">
+                            {entry.reference}
+                          </span>
                           {entry.reference_number && (
                             <div className="text-[10px] text-slate-400 font-normal">Ref: {entry.reference_number}</div>
                           )}
@@ -210,7 +219,7 @@ export default function CustomerStatement({
                     <td className="py-2 px-3 text-slate-600 text-[11px]">
                       <div>{entry.description}</div>
                       {entry.type === "PAYMENT" && (entry.allocations?.length > 0 || (entry.unallocated_amount || 0) > 0) && (
-                        <div className="flex flex-wrap gap-1 mt-1">
+                        <div className="flex flex-wrap gap-1 mt-1 print:hidden">
                           {(entry.allocations || []).map((al, i) => (
                             <button
                               key={i}

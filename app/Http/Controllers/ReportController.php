@@ -104,6 +104,13 @@ class ReportController extends Controller
     public function customerStatement(Request $request): Response
     {
         $filters = $request->only(['preset', 'start_date', 'end_date', 'contact_id']);
+        if (empty($filters['preset'])) {
+            $filters['preset'] = 'ALL_TIME';
+        }
+        if ($filters['preset'] === 'ALL_TIME') {
+            $filters['start_date'] = null;
+            $filters['end_date'] = null;
+        }
 
         // Default to first customer if not selected
         $contactId = $filters['contact_id'] ?? null;

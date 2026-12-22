@@ -56,8 +56,11 @@ class PaymentMadeController extends Controller
             ->whereMonth('payment_date', now()->month)
             ->sum('amount');
 
-        $nextSeq = (int)Payment::where('type', 'VENDOR_PAYMENT')->max('id') + 1;
-        $nextPaymentNumber = 'VPAY-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+        $nextSeq = (int)Payment::max('id') + 1;
+        do {
+            $nextPaymentNumber = 'VPAY-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+            $nextSeq++;
+        } while (Payment::where('payment_number', $nextPaymentNumber)->exists());
 
         return Inertia::render('Purchases/PaymentsMade/Index', [
             'payments'            => $payments,
@@ -77,7 +80,7 @@ class PaymentMadeController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'payment_number'   => 'nullable|string|max:100',
+            'payment_number'   => 'nullable|string|max:100|unique:payments,payment_number',
             'contact_id'       => 'required|exists:contacts,id',
             'bill_id'          => 'nullable|exists:bills,id',
             'account_id'       => 'required|exists:accounts,id',
@@ -88,12 +91,19 @@ class PaymentMadeController extends Controller
             'notes'            => 'nullable|string|max:1000',
         ]);
 
-        $nextSeq = (int)Payment::where('type', 'VENDOR_PAYMENT')->max('id') + 1;
-        $payNumber = ! empty($validated['payment_number'])
-            ? $validated['payment_number']
-            : 'VPAY-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+        $payNumber = null;
 
-        DB::transaction(function () use ($validated, $payNumber) {
+        DB::transaction(function () use ($validated, &$payNumber) {
+            if (! empty($validated['payment_number'])) {
+                $payNumber = trim($validated['payment_number']);
+            } else {
+                $nextSeq = (int)Payment::max('id') + 1;
+                do {
+                    $payNumber = 'VPAY-' . date('Y') . '-' . str_pad((string)$nextSeq, 4, '0', STR_PAD_LEFT);
+                    $nextSeq++;
+                } while (Payment::where('payment_number', $payNumber)->exists());
+            }
+
             $payment = Payment::create([
                 'payment_number'   => $payNumber,
                 'type'             => 'VENDOR_PAYMENT',
@@ -140,28 +150,19 @@ class PaymentMadeController extends Controller
         }
 
         DB::transaction(function () use ($payment) {
-            // Roll back bill payment if linked
-            $billId = $payment->bill_id;
-            $contact = $payment->contact;
+            $lockedPayment = Payment::lockForUpdate()->findOrFail($payment->id);
+            $billId = $lockedPayment->bill_id;
+            $contact = $lockedPayment->contact;
 
-            // Delete journal entry & lines
-            if ($entry = JournalEntry::where('source_document_type', 'PAYMENT')->where('source_document_id', $payment->id)->first()) {
-                // Reverse account balance changes
-                foreach ($entry->lines as $line) {
-                    $account = $line->account;
-                    if ($account) {
-                        if (in_array($account->type, ['ASSET', 'EXPENSE'])) {
-                            $account->decrement('balance', (float)$line->debit - (float)$line->credit);
-                        } else {
-                            $account->decrement('balance', (float)$line->credit - (float)$line->debit);
-                        }
-                    }
-                }
-                $entry->lines()->delete();
-                $entry->delete();
+            // Delete journal entry & lines atomically with account locks
+            $entries = JournalEntry::where('source_document_type', 'PAYMENT')
+                ->where('source_document_id', $lockedPayment->id)
+                ->get();
+            foreach ($entries as $entry) {
+                $this->accountingService->deleteJournalEntry($entry);
             }
 
-            $payment->delete();
+            $lockedPayment->delete();
 
             if ($billId) {
                 $bill = Bill::lockForUpdate()->find($billId);
